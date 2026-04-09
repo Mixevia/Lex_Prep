@@ -46,6 +46,7 @@ import {
   User as FirebaseUser,
   GoogleAuthProvider,
   signInWithPopup,
+  signInWithRedirect,
   updateEmail,
   updatePassword,
   reauthenticateWithCredential,
@@ -203,8 +204,8 @@ const PROMPTS = {
     usr: "2 analytical essay prompts on law/justice/governance in East Africa. Format: {\"prompts\":[{\"title\":\"...\",\"question\":\"...\",\"hints\":[\"...\",\"...\",\"...\"]}]}"
   },
   mock: {
-    sys: "You are a law school examiner. Return ONLY valid JSON.",
-    usr: "Create a mini mock paper: 4 aptitude, 3 GK, 3 numerical, 3 reading MCQs based on a 100-word passage. Format: {\"passage\":\"...\",\"questions\":[{\"q\":\"...\",\"opts\":[\"A. ...\",\"B. ...\",\"C. ...\",\"D. ...\"],\"ans\":\"A\",\"exp\":\"...\",\"type\":\"aptitude|gk|numerical|reading\"}]}"
+    sys: "You are a senior law school examiner for Makerere University. Return ONLY valid JSON.",
+    usr: "Create a full-length realistic mock paper (mini version). Include: 1 Reading passage (150 words) with 3 questions, 4 Aptitude/Logic questions, 3 Numerical questions, and 3 General Knowledge questions. Ensure questions reflect the difficulty and style of actual past papers. Format: {\"passage\":\"...\",\"questions\":[{\"q\":\"...\",\"opts\":[\"A. ...\",\"B. ...\",\"C. ...\",\"D. ...\"],\"ans\":\"A\",\"exp\":\"...\",\"type\":\"reading|aptitude|numerical|gk\"}]}"
   },
   extra: {
     sys: "You are a law school examiner. Return ONLY valid JSON.",
@@ -242,35 +243,56 @@ const Logo = ({ size = 60 }: { size?: number }) => (
   </motion.div>
 );
 
-const LoadingSplash = ({ label }: { label?: string }) => (
-  <motion.div
-    initial={{ opacity: 0 }}
-    animate={{ opacity: 1 }}
-    exit={{ opacity: 0 }}
-    className="fixed inset-0 z-50 flex flex-col items-center justify-center bg-cream dark:bg-slate-950"
-  >
-    <Logo size={240} />
+const LoadingSplash = ({ label }: { label?: string }) => {
+  const text = "LexPrep";
+  return (
     <motion.div
-      initial={{ y: 20, opacity: 0 }}
-      animate={{ y: 0, opacity: 1 }}
-      transition={{ delay: 0.2 }}
-      className="mt-6 text-center"
+      initial={{ opacity: 0 }}
+      animate={{ opacity: 1 }}
+      exit={{ opacity: 0 }}
+      className="fixed inset-0 z-50 flex flex-col items-center justify-center bg-cream dark:bg-slate-950"
     >
-      <h1 className="font-serif text-2xl font-bold text-slate-900 dark:text-white">LexPrep</h1>
-      <p className="mt-2 text-xs tracking-widest uppercase text-slate-500 dark:text-slate-400">MUK Law Pre-Entry</p>
-    </motion.div>
-    {label && (
-      <motion.p
-        initial={{ opacity: 0 }}
-        animate={{ opacity: 1 }}
-        className="mt-8 text-sm text-navy dark:text-gold flex items-center gap-2"
+      <Logo size={240} />
+      <motion.div
+        initial={{ y: 20, opacity: 0 }}
+        animate={{ y: 0, opacity: 1 }}
+        transition={{ delay: 0.2 }}
+        className="mt-6 text-center"
       >
-        <Loader2 className="animate-spin" size={16} />
-        {label}
-      </motion.p>
-    )}
-  </motion.div>
-);
+        <h1 className="font-serif text-2xl font-bold text-slate-900 dark:text-white flex items-center justify-center">
+          {text.split("").map((char, i) => (
+            <motion.span
+              key={i}
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              transition={{ delay: 0.5 + i * 0.1 }}
+            >
+              {char}
+            </motion.span>
+          ))}
+        </h1>
+        <motion.p 
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          transition={{ delay: 1.5 }}
+          className="mt-2 text-xs tracking-widest uppercase text-slate-500 dark:text-slate-400"
+        >
+          MUK Law Pre-Entry
+        </motion.p>
+      </motion.div>
+      {label && (
+        <motion.p
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          className="mt-8 text-sm text-navy dark:text-gold flex items-center gap-2"
+        >
+          <Loader2 className="animate-spin" size={16} />
+          {label}
+        </motion.p>
+      )}
+    </motion.div>
+  );
+};
 
 // ─── Utils ──────────────────────────────────────────────────────────────────
 const sanitizeInput = (input: string) => {
@@ -472,7 +494,17 @@ const AuthView = ({ onAuthSuccess, dark, setDark }: { onAuthSuccess: (user: Fire
     setError(null);
     const provider = new GoogleAuthProvider();
     try {
-      const result = await signInWithPopup(auth, provider);
+      // Use signInWithPopup but handle potential iframe issues
+      const result = await signInWithPopup(auth, provider).catch(async (err) => {
+        if (err.code === 'auth/popup-blocked' || err.code === 'auth/cancelled-by-user') {
+          throw new Error("Sign-in popup was blocked or closed. Please allow popups or try again.");
+        }
+        // Fallback for some mobile environments if popup fails
+        console.warn("Popup failed, trying redirect...", err);
+        return await signInWithRedirect(auth, provider);
+      });
+
+      if (!result) return; // Redirect will handle the rest if it triggered
       
       // Check if user profile exists, if not create one
       const docRef = doc(db, "users", result.user.uid);
@@ -644,6 +676,8 @@ const AccountView = ({ user, profile, onUpdate }: { user: FirebaseUser; profile:
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
 
+  const [previewURL, setPreviewURL] = useState<string | null>(null);
+
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -660,6 +694,13 @@ const AccountView = ({ user, profile, onUpdate }: { user: FirebaseUser; profile:
       return;
     }
 
+    // Local preview
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      setPreviewURL(reader.result as string);
+    };
+    reader.readAsDataURL(file);
+
     setUploading(true);
     setError(null);
     setSuccess(null);
@@ -669,10 +710,12 @@ const AccountView = ({ user, profile, onUpdate }: { user: FirebaseUser; profile:
       await uploadBytes(storageRef, file);
       const url = await getDownloadURL(storageRef);
       setPhotoURL(url);
+      setPreviewURL(null); // Clear preview once uploaded
       setSuccess("Image uploaded! Click 'Save Changes' to update your profile.");
     } catch (err: any) {
       console.error(err);
       setError("Failed to upload image. Please try again.");
+      setPreviewURL(null);
     } finally {
       setUploading(false);
     }
@@ -786,8 +829,8 @@ const AccountView = ({ user, profile, onUpdate }: { user: FirebaseUser; profile:
               <div className="w-24 h-24 rounded-full overflow-hidden bg-slate-100 dark:bg-slate-800 border-2 border-slate-200 dark:border-slate-700 flex items-center justify-center">
                 {uploading ? (
                   <Loader2 className="animate-spin text-gold" size={32} />
-                ) : photoURL ? (
-                  <img src={photoURL} alt="Profile" className="w-full h-full object-cover" referrerPolicy="no-referrer" />
+                ) : (previewURL || photoURL) ? (
+                  <img src={previewURL || photoURL || ""} alt="Profile" className="w-full h-full object-cover" referrerPolicy="no-referrer" />
                 ) : (
                   <User size={40} className="text-slate-400" />
                 )}
@@ -1073,19 +1116,23 @@ export default function App() {
       if (t.id === "writing") {
         setView("writing");
         const res = await callAI(PROMPTS.writing.sys, PROMPTS.writing.usr);
-        const data = JSON.parse(res.replace(/```json|```/g, "").trim());
+        const jsonMatch = res.match(/\{[\s\S]*\}/);
+        if (!jsonMatch) throw new Error("Invalid AI response format");
+        const data = JSON.parse(jsonMatch[0]);
         setWritingData(data);
       } else {
         setView("practice");
         const key = isExtra ? "extra" : (PROMPTS[t.id as keyof typeof PROMPTS] ? t.id : "mock");
         const prompt = PROMPTS[key as keyof typeof PROMPTS];
         const res = await callAI(prompt.sys, prompt.usr);
-        const data = JSON.parse(res.replace(/```json|```/g, "").trim());
+        const jsonMatch = res.match(/\{[\s\S]*\}/);
+        if (!jsonMatch) throw new Error("Invalid AI response format");
+        const data = JSON.parse(jsonMatch[0]);
         setMcqData(data);
       }
-    } catch (err) {
+    } catch (err: any) {
       console.error(err);
-      setError("Failed to load content. Please check your connection and try again.");
+      setError(`Failed to load content: ${err.message || "Unknown error"}. Please try again.`);
     } finally {
       setLoading(false);
     }
